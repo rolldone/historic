@@ -6,12 +6,13 @@ import (
 
 	"historic/internal/domain"
 	"historic/internal/lifecycle"
+	"historic/internal/syncer"
 
 	"github.com/spf13/cobra"
 )
 
 func newFileStatusCommand() *cobra.Command {
-	var jsonOutput bool
+	var jsonOutput, noSync bool
 	command := &cobra.Command{
 		Use:   "status <path> <status>",
 		Short: "Set the status of one Markdown file",
@@ -39,15 +40,27 @@ func newFileStatusCommand() *cobra.Command {
 				Current: change.Current.String(), Path: change.Path, Updated: change.Updated, Commit: commit,
 			}, Error: nil}
 			if jsonOutput {
-				return json.NewEncoder(cmd.OutOrStdout()).Encode(response)
+				if err := json.NewEncoder(cmd.OutOrStdout()).Encode(response); err != nil {
+					return err
+				}
+			} else {
+				if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s: %s → %s (%s)\n", change.ID, change.Path, change.Previous, change.Current, change.Updated); err != nil {
+					return err
+				}
+				if err := writeAutoCommitHuman(cmd, commit); err != nil {
+					return err
+				}
 			}
-			if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s: %s → %s (%s)\n", change.ID, change.Path, change.Previous, change.Current, change.Updated); err != nil {
-				return err
+			// The hook rides the auto-commit: it only fires for a closed topic,
+			// which is the only status path that commits.
+			if commit != nil {
+				runSyncHook(cmd, workspace, syncDisabled(noSync), syncer.OpTypeStatus, jsonOutput)
 			}
-			return writeAutoCommitHuman(cmd, commit)
+			return nil
 		},
 	}
 	command.Flags().BoolVar(&jsonOutput, "json", false, "output stable JSON")
+	addNoSyncFlag(command, &noSync)
 	return command
 }
 

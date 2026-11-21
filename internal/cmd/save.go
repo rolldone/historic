@@ -6,13 +6,14 @@ import (
 
 	"historic/internal/domain"
 	"historic/internal/lifecycle"
+	"historic/internal/syncer"
 	"historic/internal/tui"
 
 	"github.com/spf13/cobra"
 )
 
 func newSaveCommand() *cobra.Command {
-	var jsonOutput, all, noBump, force bool
+	var jsonOutput, all, noBump, force, noSync bool
 	command := &cobra.Command{
 		Use:   "save [id]",
 		Short: "Mirror one or all open topics to closed storage",
@@ -96,6 +97,7 @@ func newSaveCommand() *cobra.Command {
 			if saveErr != nil {
 				return SilentError{Err: saveErr}
 			}
+			runSyncHook(cmd, workspace, syncDisabled(noSync), syncer.OpTypeSave, jsonOutput)
 			return nil
 		},
 	}
@@ -103,6 +105,7 @@ func newSaveCommand() *cobra.Command {
 	command.Flags().BoolVar(&all, "all", false, "mirror all open topics")
 	command.Flags().BoolVar(&noBump, "no-bump", false, "skip advancing the frontmatter updated date of content-changed files")
 	command.Flags().BoolVar(&force, "force", false, "mirror even when the closed copy is newer for a managed file")
+	addNoSyncFlag(command, &noSync)
 	return command
 }
 

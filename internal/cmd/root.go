@@ -53,6 +53,12 @@ func NewRootCommand() *cobra.Command {
 	root.AddCommand(newPurgeCommand())
 	root.AddCommand(newCloseCommand())
 	root.AddCommand(newOpenCommand())
+	root.AddCommand(newLoginCommand())
+	root.AddCommand(newLogoutCommand())
+	root.AddCommand(newWhoamiCommand())
+	root.AddCommand(newConnectCommand())
+	root.AddCommand(newDisconnectCommand())
+	root.AddCommand(newSyncCommand())
 	return root
 }
 

@@ -6,6 +6,7 @@ import (
 
 	"historic/internal/domain"
 	"historic/internal/lifecycle"
+	"historic/internal/syncer"
 
 	"github.com/spf13/cobra"
 )
@@ -13,7 +14,7 @@ import (
 // newDeleteCommand deletes one file from the current open topic. Requiring
 // --yes makes scripts and humans acknowledge the destructive consequence.
 func newDeleteCommand() *cobra.Command {
-	var confirmed, jsonOutput bool
+	var confirmed, jsonOutput, noSync bool
 	command := &cobra.Command{
 		Use:   "delete <path>",
 		Short: "Delete one file or asset from the current open topic",
@@ -30,11 +31,19 @@ func newDeleteCommand() *cobra.Command {
 			if err != nil {
 				return writeCommandError(cmd, "delete", jsonOutput, err)
 			}
-			return writeDeleteResult(cmd, "delete", change, jsonOutput, nil)
+			if err := writeDeleteResult(cmd, "delete", change, jsonOutput, nil); err != nil {
+				return err
+			}
+			// A file delete changes the topic but never auto-commits (the file
+			// lives in the open workdir); the delta still carries it as
+			// `deleted: true`, so the hook sends it when connected.
+			runSyncHook(cmd, workspace, syncDisabled(noSync), syncer.OpTypeDelete, jsonOutput)
+			return nil
 		},
 	}
 	command.Flags().BoolVar(&confirmed, "yes", false, "confirm permanent deletion")
 	command.Flags().BoolVar(&jsonOutput, "json", false, "output stable JSON")
+	addNoSyncFlag(command, &noSync)
 	return command
 }
 
@@ -47,7 +56,7 @@ func newPurgeCommand() *cobra.Command {
 }
 
 func newTopicDestructiveCommand(name, short string, purge bool) *cobra.Command {
-	var openOnly, closedOnly, confirmed, jsonOutput bool
+	var openOnly, closedOnly, confirmed, jsonOutput, noSync bool
 	var confirmation string
 	command := &cobra.Command{
 		Use:   name + " <id>",
@@ -92,7 +101,13 @@ func newTopicDestructiveCommand(name, short string, purge bool) *cobra.Command {
 				result := lifecycle.AutoCommitTopic(workspace, name, id)
 				commit = &result
 			}
-			return writeDeleteResult(cmd, name, change, jsonOutput, commit)
+			if err := writeDeleteResult(cmd, name, change, jsonOutput, commit); err != nil {
+				return err
+			}
+			if commit != nil {
+				runSyncHook(cmd, workspace, syncDisabled(noSync), syncer.OpTypeDelete, jsonOutput)
+			}
+			return nil
 		},
 	}
 	command.Flags().BoolVar(&openOnly, "open", false, "target the open workdir")
@@ -102,6 +117,7 @@ func newTopicDestructiveCommand(name, short string, purge bool) *cobra.Command {
 		command.Flags().StringVar(&confirmation, "confirm", "", "type the exact topic ID to confirm permanent purge")
 	}
 	command.Flags().BoolVar(&jsonOutput, "json", false, "output stable JSON")
+	addNoSyncFlag(command, &noSync)
 	return command
 }
 

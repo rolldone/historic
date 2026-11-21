@@ -6,13 +6,14 @@ import (
 
 	"historic/internal/domain"
 	"historic/internal/lifecycle"
+	"historic/internal/syncer"
 	"historic/internal/tui"
 
 	"github.com/spf13/cobra"
 )
 
 func newCloseCommand() *cobra.Command {
-	var jsonOutput, all, force bool
+	var jsonOutput, all, force, noSync bool
 	command := &cobra.Command{
 		Use:   "close [id] [--all]",
 		Short: "Close one or all open topics",
@@ -22,9 +23,10 @@ func newCloseCommand() *cobra.Command {
 			if all && len(args) > 0 {
 				return writeCommandError(cmd, "close", jsonOutput, fmt.Errorf("--all cannot be combined with a topic ID"))
 			}
+			skipSync := syncDisabled(noSync)
 			options := lifecycle.WriteOptions{Force: force}
 			if len(args) == 1 && args[0] != "all" {
-				return runStorageCommand(cmd, "close", args[0], jsonOutput, true, func(service lifecycle.Service, id domain.ID) (lifecycle.Change, error) {
+				return runStorageCommand(cmd, storageCommandOptions{Name: "close", JSONOutput: jsonOutput, AutoCommit: true, SyncOpType: syncer.OpTypeClose, SkipSync: skipSync}, args[0], func(service lifecycle.Service, id domain.ID) (lifecycle.Change, error) {
 					return service.CloseWithOptions(id, options)
 				})
 			}
@@ -47,7 +49,7 @@ func newCloseCommand() *cobra.Command {
 				if selected == nil {
 					return nil
 				}
-				return runStorageCommand(cmd, "close", selected.ID, false, true, func(service lifecycle.Service, id domain.ID) (lifecycle.Change, error) {
+				return runStorageCommand(cmd, storageCommandOptions{Name: "close", AutoCommit: true, SyncOpType: syncer.OpTypeClose, SkipSync: skipSync}, selected.ID, func(service lifecycle.Service, id domain.ID) (lifecycle.Change, error) {
 					return service.CloseWithOptions(id, options)
 				})
 			}
@@ -81,16 +83,31 @@ func newCloseCommand() *cobra.Command {
 			if closeErr != nil {
 				return SilentError{Err: closeErr}
 			}
+			runSyncHook(cmd, workspace, skipSync, syncer.OpTypeClose, jsonOutput)
 			return nil
 		},
 	}
 	command.Flags().BoolVar(&jsonOutput, "json", false, "output stable JSON")
 	command.Flags().BoolVar(&all, "all", false, "close all open topics")
 	command.Flags().BoolVar(&force, "force", false, "close even when the closed copy is newer for a managed file")
+	addNoSyncFlag(command, &noSync)
 	return command
 }
 
-func runStorageCommand(cmd *cobra.Command, name, value string, jsonOutput, autoCommit bool, move func(lifecycle.Service, domain.ID) (lifecycle.Change, error)) error {
+// storageCommandOptions keeps runStorageCommand's many knobs readable; open and
+// close differ only in the move function, auto-commit and the sync hook.
+type storageCommandOptions struct {
+	Name       string
+	JSONOutput bool
+	// AutoCommit runs the internal auto-commit for the moved topic.
+	AutoCommit bool
+	// SyncOpType labels the post-commit sync op. Empty disables the hook.
+	SyncOpType string
+	SkipSync   bool
+}
+
+func runStorageCommand(cmd *cobra.Command, options storageCommandOptions, value string, move func(lifecycle.Service, domain.ID) (lifecycle.Change, error)) error {
+	name, jsonOutput := options.Name, options.JSONOutput
 	workspace, err := commandWorkspace()
 	if err != nil {
 		return writeCommandError(cmd, name, jsonOutput, err)
@@ -104,18 +121,27 @@ func runStorageCommand(cmd *cobra.Command, name, value string, jsonOutput, autoC
 		return writeCommandError(cmd, name, jsonOutput, err)
 	}
 	var commit *lifecycle.AutoCommitResult
-	if autoCommit {
+	if options.AutoCommit {
 		result := lifecycle.AutoCommitTopic(workspace, name, id)
 		commit = &result
 	}
 	data := lifecycleData{ID: change.ID.String(), Title: change.Title, Previous: change.Previous.String(), Current: change.Current.String(), Path: change.Path, Storage: change.Storage.String(), PreviousStorage: change.PreviousStorage.String(), Archived: change.Archived, Commit: commit}
 	if jsonOutput {
-		return json.NewEncoder(cmd.OutOrStdout()).Encode(lifecycleOutput{Command: name, OK: true, Data: data})
+		if err := json.NewEncoder(cmd.OutOrStdout()).Encode(lifecycleOutput{Command: name, OK: true, Data: data}); err != nil {
+			return err
+		}
+	} else {
+		if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s: [%s] → [%s]\n", change.ID, change.Title, change.PreviousStorage, change.Storage); err != nil {
+			return err
+		}
+		if err := writeAutoCommitHuman(cmd, commit); err != nil {
+			return err
+		}
 	}
-	if _, err = fmt.Fprintf(cmd.OutOrStdout(), "%s %s: [%s] → [%s]\n", change.ID, change.Title, change.PreviousStorage, change.Storage); err != nil {
-		return err
+	if options.SyncOpType != "" {
+		runSyncHook(cmd, workspace, options.SkipSync, options.SyncOpType, jsonOutput)
 	}
-	return writeAutoCommitHuman(cmd, commit)
+	return nil
 }
 
 func writeCloseAllHuman(cmd *cobra.Command, result lifecycle.CloseAllResult) error {
